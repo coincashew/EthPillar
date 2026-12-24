@@ -17,20 +17,19 @@ source "$BASE_DIR"/functions.sh
 _platform=$(get_platform)
 _arch=$(get_arch)
 
+MEVBOOST_API="https://api.github.com/repos/PBS-Foundation/mev-boost"
+CHANGES_URL="https://github.com/PBS-Foundation/mev-boost/releases"
+
 function getCurrentVersion(){
-    INSTALLED=$(mev-boost --version 2>&1)
-    #Find version in format #.#.#
-    if [[ $INSTALLED ]] ; then
-        # shellcheck disable=SC2001
-        VERSION=$(echo "$INSTALLED" | sed 's/.*\s\([0-9]*\.[0-9]*\).*/\1/')
-	else
-		VERSION="Client not installed."
-	fi
+    VERSION=$(mev-boost --version 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
+    if [[ -z "$VERSION" ]]; then
+        VERSION="Client not installed or version unknown."
+    fi
 }
 
 function selectCustomTag(){
 	local _listTags _tag
-	_listTags=$(curl -fsSL https://api.github.com/repos/flashbots/mev-boost/tags | jq -r '.[].name' | sort -hr)
+	_listTags=$(curl -fsSL --max-time 15 "$MEVBOOST_API/tags" | jq -r '.[].name | strings' | sort -Vr)
 	if [ -z "$_listTags" ]; then
 		error "❌ Could not retrieve tags. Try again later."
 	fi
@@ -64,7 +63,7 @@ function promptYesNo(){
 	      3>&1 1>&2 2>&3)
 	if [ -z "$__SELECTTAG" ]; then exit; fi # pressed cancel
 	if [[ $__SELECTTAG == "LATEST" ]]; then
-		updateClient "LATEST"
+		updateClient "$TAG"
 		promptViewLogs
 	else
 		selectCustomTag
@@ -80,23 +79,21 @@ function promptViewLogs(){
 }
 
 function getLatestVersion(){
-    TAG_URL="https://api.github.com/repos/flashbots/mev-boost/releases/latest"
-	#Get tag name and remove leading 'v'
-	TAG=$(curl -s $TAG_URL | jq -r .tag_name | sed 's/.*v\([0-9]*\.[0-9]*\).*/\1/')
-	# Exit in case of null tag
-	[[ -z $TAG ]] || [[ $TAG == "null"  ]] && echo "ERROR: Couldn't find the latest version tag" && exit 1
-	CHANGES_URL="https://github.com/flashbots/mev-boost/releases"
+	LATEST_RELEASE=$(curl -fsSL --max-time 15 "$MEVBOOST_API/releases/latest") \
+		|| error "❌ Could not retrieve the latest MEV-Boost release."
+	TAG=$(jq -er '.tag_name | strings | select(length > 0)' <<< "$LATEST_RELEASE") \
+		|| error "❌ Could not determine the latest MEV-Boost version."
 }
 
 function updateClient(){
-	if [[ "$1" == "LATEST" ]]; then
-		_URL_SUFFIX="releases/latest"
-	else
-		_URL_SUFFIX="releases/tags/$1"
+	local release="$LATEST_RELEASE"
+	if [[ "$1" != "$TAG" ]]; then
+		release=$(curl -fsSL --max-time 15 "$MEVBOOST_API/releases/tags/$1") \
+			|| error "❌ Could not retrieve MEV-Boost release $1."
 	fi
-	RELEASE_URL="https://api.github.com/repos/flashbots/mev-boost/${_URL_SUFFIX}"
-	BINARIES_URL="$(curl -s "$RELEASE_URL" | jq -r ".assets[] | select(.name) | .browser_download_url" | grep --ignore-case "${_platform}"_"${_arch}"\.tar\.gz$)"
-	[[ -z "$BINARIES_URL" ]] && error "❌ Could not determine download URL for ${_platform}_${_arch}."	
+	BINARIES_URL=$(jq -er --arg suffix "_${_platform,,}_${_arch}.tar.gz" \
+		'.assets[]? | select(.name | ascii_downcase | endswith($suffix)) | .browser_download_url | strings | select(length > 0)' <<< "$release") \
+		|| error "❌ Could not determine download URL for ${_platform}_${_arch}."
 	info "ℹ️  Downloading URL: $BINARIES_URL"
 	cd "$HOME" || true
 	# Download

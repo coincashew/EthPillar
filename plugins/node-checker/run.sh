@@ -27,7 +27,7 @@ client_github_url['Besu']='https://api.github.com/repos/hyperledger/besu/release
 client_github_url['Erigon']='https://api.github.com/repos/erigontech/erigon/releases/latest'
 client_github_url['Geth']='https://api.github.com/repos/ethereum/go-ethereum/releases/latest'
 client_github_url['Reth']='https://api.github.com/repos/paradigmxyz/reth/releases/latest'
-client_github_url['mev-boost']='https://api.github.com/repos/flashbots/mev-boost/releases/latest'
+client_github_url['mev-boost']='https://api.github.com/repos/PBS-Foundation/mev-boost/releases/latest'
 
 # Load environment variables overrides
 if [[ -f "$SOURCE_DIR"/../../.env.overrides ]]; then
@@ -698,11 +698,19 @@ check_client_version() {
     return
   fi
 
-  latest=$(curl -s "$tag_url" \
-    | jq -r .tag_name \
-    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+  check_release_version "$name" "$version" "$tag_url" '[0-9]+\.[0-9]+\.[0-9]+'
+}
 
-  if [[ -n "$latest" && "${version#v}" == "${latest#v}" ]]; then
+check_release_version() {
+  local name=$1 version=$2 tag_url=$3 pattern=$4 latest
+  latest=$(curl -fsSL --max-time 15 "$tag_url" \
+    | jq -r '.tag_name | strings' \
+    | grep -oE "$pattern")
+
+  if [[ -z "$latest" ]]; then
+    print_check_result "WARN" "$name version: $version (unable to retrieve latest version)"
+    ((warning_checks++))
+  elif [[ "${version#v}" == "$latest" ]]; then
     print_check_result "PASS" "$name version: $version (latest)"
   else
     print_check_result "WARN" "$name version: $version (latest: $latest)"
@@ -713,18 +721,10 @@ check_client_version() {
 check_mevboost_version() {
     ((total_checks++))
     if command -v mev-boost &> /dev/null; then
-        MEV_VERSION=$(mev-boost --version 2>&1 | sed 's/.*\s\([0-9]*\.[0-9]*\).*/\1/')
+        local MEV_VERSION
+        MEV_VERSION=$(mev-boost --version 2>&1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n 1)
         if [[ $MEV_VERSION ]]; then
-            # Get latest version
-            TAG_URL=${client_github_url["mev-boost"]}
-            LATEST_VERSION=$(curl -s "$TAG_URL" | jq -r .tag_name | sed 's/.*v\([0-9]*\.[0-9]*\).*/\1/')
-            
-            if [[ -n "$LATEST_VERSION" && "${MEV_VERSION#v}" == "${LATEST_VERSION#v}" ]]; then
-                print_check_result "PASS" "MEV-Boost version: $MEV_VERSION (latest)"
-            else
-                print_check_result "WARN" "MEV-Boost version: $MEV_VERSION (latest: $LATEST_VERSION)"
-                ((warning_checks++))
-            fi
+            check_release_version "MEV-Boost" "$MEV_VERSION" "${client_github_url["mev-boost"]}" '[0-9]+\.[0-9]+(\.[0-9]+)?'
         else
             print_check_result "FAIL" "MEV-Boost installed but unable to query version"
             ((failed_checks++))
